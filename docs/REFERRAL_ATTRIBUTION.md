@@ -1,6 +1,16 @@
 # معرفی، دعوت و انتساب
 
-وضعیت: مدل مفهومی و الزامات؛ schema فیزیکی هنوز انتخاب نشده است.
+وضعیت: مدل دامنه و schema اولیهٔ PostgreSQL پیاده شده‌اند. اجرای integration روی PostgreSQL اختصاصی و اتصال producerهای Identity/Business هنوز لازم است.
+
+## پیاده‌سازی فعلی
+
+- سه context مستقل در `src/referral/referralAttribution.js` اعتبارسنجی می‌شوند؛ زمان وقوع می‌تواند واقعاً نامعلوم بماند.
+- `referral_invitations`، چرخهٔ رویدادها، انتساب‌ها، revisionهای اصلاح و evidence در migration `database/001_referral_attribution.sql` ذخیره می‌شوند.
+- یک انتساب اصلی برای هر scope با unique index و قفل تراکنشی تعیین می‌شود. تحویل تکراری با source event ID و digest بی‌اثر یا رد می‌شود.
+- RLS با platform/business scope و نقش runtime محدود است. لایهٔ application فقط پس از احراز source principal به repository دسترسی می‌دهد.
+- رخدادهای دیررس متعارض در تاریخچه نگه‌داری می‌شوند؛ هیچ انتساب اصلی به‌صورت خودکار با last-write-wins بازنویسی نمی‌شود.
+- شناسهٔ دعوت منبع باید شناسهٔ داخلی/opaque باشد، نه token پذیرش؛ Growth دادهٔ تماس یا token خام را ذخیره نمی‌کند.
+- schema قرارداد داخلی نسخهٔ 1 در `contracts/referral-attribution-v1.schema.json` است. این schema producer موجود Identity یا Business را اعلام نمی‌کند.
 
 ## سه زمینهٔ مستقل
 

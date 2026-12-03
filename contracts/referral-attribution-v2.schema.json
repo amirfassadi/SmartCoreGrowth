@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://smartcore.local/contracts/growth/referral-attribution/v2",
+  "title": "SmartCoreGrowth Referral Attribution Source Event v2",
+  "description": "Authenticated owner-service event contract. The event is signed over its exact UTF-8 JSON bytes by the owning service.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "sourceSystem", "sourceEventId", "eventType", "contextType",
+    "subjectType", "subjectId", "targetPlatformId", "targetBusinessId",
+    "sourceInvitationId", "sourceInvitationSystem", "invitationPurpose", "referrer",
+    "senderActorId", "sponsorBusinessId", "acquisitionMode", "relationshipStatus",
+    "occurredAt", "expiresAt", "evidence", "correction"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 2 },
+    "sourceSystem": { "enum": ["IDENTITY", "BUSINESS"] },
+    "sourceEventId": { "$ref": "#/$defs/reference" },
+    "eventType": {
+      "enum": [
+        "INVITATION_CREATED", "INVITATION_ACCEPTED", "INVITATION_REVOKED",
+        "INVITATION_EXPIRED", "PERSON_REGISTERED", "BUSINESS_REGISTERED",
+        "BUSINESS_RELATIONSHIP_ESTABLISHED", "INTRODUCER_APPROVED"
+      ]
+    },
+    "contextType": {
+      "enum": [
+        "PLATFORM_PERSON_ACQUISITION", "BUSINESS_PERSON_INTRODUCTION",
+        "PLATFORM_BUSINESS_ACQUISITION"
+      ]
+    },
+    "subjectType": { "enum": ["PERSON", "BUSINESS"] },
+    "subjectId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+    "targetPlatformId": { "$ref": "#/$defs/uuid" },
+    "targetBusinessId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+    "sourceInvitationId": {
+      "anyOf": [{ "$ref": "#/$defs/reference" }, { "type": "null" }]
+    },
+    "sourceInvitationSystem": {
+      "anyOf": [{ "enum": ["IDENTITY", "BUSINESS", "GROWTH_REFERRAL"] }, { "type": "null" }]
+    },
+    "invitationPurpose": {
+      "anyOf": [{ "enum": ["CUSTOMER", "STAFF"] }, { "type": "null" }]
+    },
+    "referrer": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "id"],
+          "properties": {
+            "type": { "enum": ["PERSON", "BUSINESS"] },
+            "id": { "$ref": "#/$defs/uuid" }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
+    "senderActorId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+    "sponsorBusinessId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+    "acquisitionMode": {
+      "anyOf": [{ "enum": ["DIRECT", "REFERRED", "UNKNOWN_LEGACY"] }, { "type": "null" }]
+    },
+    "relationshipStatus": {
+      "anyOf": [{ "enum": ["PendingApproval", "Active", "Rejected", "Suspended"] }, { "type": "null" }]
+    },
+    "occurredAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+    "expiresAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "reference"],
+      "properties": {
+        "source": {
+          "enum": [
+            "IDENTITY_REGISTRATION_EVENT", "BUSINESS_INVITATION_AUDIT",
+            "BUSINESS_RELATIONSHIP_RECORD", "BUSINESS_INTRODUCER_APPROVAL",
+            "BUSINESS_PROVISIONING_AUDIT"
+          ]
+        },
+        "reference": { "$ref": "#/$defs/reference" }
+      }
+    },
+    "correction": { "type": "null" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "eventType": { "const": "INVITATION_ACCEPTED" } } },
+      "then": { "properties": { "subjectId": { "$ref": "#/$defs/uuid" } } }
+    },
+    {
+      "if": { "properties": { "contextType": { "const": "BUSINESS_PERSON_INTRODUCTION" } } },
+      "then": {
+        "properties": {
+          "subjectType": { "const": "PERSON" },
+          "targetBusinessId": { "$ref": "#/$defs/uuid" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "sourceSystem": { "const": "BUSINESS" },
+          "eventType": {
+            "enum": ["INVITATION_CREATED", "INVITATION_ACCEPTED", "INVITATION_REVOKED", "INVITATION_EXPIRED"]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "contextType": { "const": "BUSINESS_PERSON_INTRODUCTION" },
+          "invitationPurpose": { "enum": ["CUSTOMER", "STAFF"] }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "eventType": { "const": "INVITATION_CREATED" } } },
+      "then": {
+        "required": ["expiresAt", "referrer", "senderActorId"],
+        "properties": {
+          "sourceInvitationId": { "$ref": "#/$defs/reference" },
+          "sourceInvitationSystem": { "const": "BUSINESS" },
+          "referrer": { "type": "object" },
+          "senderActorId": { "$ref": "#/$defs/uuid" }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "uuid": { "type": "string", "format": "uuid" },
+    "reference": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$" },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?(Z|[+-]\\d{2}:\\d{2})$"
+    }
+  }
+}

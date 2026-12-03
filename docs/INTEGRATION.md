@@ -1,6 +1,37 @@
 # قراردادها و یکپارچه‌سازی
 
-وضعیت: قراردادهای پیشنهادی؛ مسیر HTTP، فناوری، نام نهایی رخداد و schema اجرایی هنوز تثبیت نشده‌اند.
+وضعیت: receiver خصوصی Development/Testing و producerهای outbox برای ثبت‌نام Ready در Identity و چرخهٔ دعوت Business پیاده شده‌اند. اجرای end-to-end با سه PostgreSQL واقعی هنوز شاهد این نوبت نیست و انتشار عمومی فعال نشده است.
+
+## قراردادهای ورودی Referral
+
+`contracts/referral-attribution-v1.schema.json` برای رخدادهای داخلی قبلی باقی است. `contracts/referral-attribution-v2.schema.json` قرارداد ارسال Identity/Business است؛ فیلد `invitationPurpose` در رخدادهای دعوت Business یکی از `CUSTOMER`/`STAFF` است و برای رخدادهای غیر دعوت `null` می‌ماند.
+
+مسیر خصوصی `POST /internal/v1/referral-events` در `src/http/growthEventHost.js` فقط در Development/Testing اجرا و فقط روی IPv4 loopback bind می‌شود. کلاینت‌ها باید JSON خام دقیق را با HMAC-SHA256 امضا کنند. canonical string به‌ترتیب شامل method، path، source ID، timestamp میلی‌ثانیه‌ای، nonce و SHA-256 بایت‌های body است؛ کلید ۳۲ بایتی base64url برای Identity و Business جداست. skew حداکثر ۳۰ ثانیه و body حداکثر ۶۴ KiB است. شناسهٔ source از کلید تنظیم‌شده resolve می‌شود؛ `sourceSystem` داخل payload باید با همان هویت بخواند.
+
+Growth پس از اعتبارسنجی امضا، `targetPlatformId` را با platform scope همان کلید تطبیق می‌دهد. برای Business، `businessId` فقط از `targetBusinessId` امضاشده (یا `subjectId` در رخداد ثبت Business) استخراج و با مجوز داخلی Growth تطبیق می‌شود؛ header/body بدون امضا هویت یا scope نیستند. nonce برای انتقال امن تولید می‌شود و replay اثر تکراری ندارد، چون `(sourceSystem, sourceEventId)` و digest در تراکنش Growth یکتا هستند. یک event id با payload متفاوت conflict ثابت می‌دهد.
+
+پذیرش منبع در کد به‌طور مشخص:
+
+- Identity فقط evidence ثبت‌نام/پذیرش Person در context پلتفرم را می‌تواند گزارش کند.
+- Business فقط eventهای scope همان `businessId` و `platformId` را ثبت می‌کند؛ ایجاد/پذیرش عضویت همچنان متعلق به Business است.
+- Growth Referral فقط دعوت پلتفرمی را مدیریت می‌کند؛ تأیید منبع، purpose و مخاطب باید در خود سیستم مالک انجام شود.
+- Growth Steward و Legacy Importer به actor و permission صریح نیاز دارند.
+
+## انتشار و تحویل
+
+- Identity در همان تراکنش Ready که `PersonRegistered` را به `event_outbox` می‌نویسد، یک ردیف در `identity_growth_attribution_outbox` می‌سازد. payload فقط Person ID، platform scope، زمان Ready و مرجع رخداد دارد؛ contact، نام، Organization و Credential منتشر نمی‌شوند. تحویل worker قابل opt-in و مستقل است و روی خطای transport با backoff ادامه می‌یابد.
+- Business در تراکنش محلی ایجاد، revoke و `consumeAndApply` دعوت، ردیف `business.growth_event_outbox` می‌سازد. acceptance، تغییر invitation و ایجاد/یافتن همان رابطهٔ CUSTOMER یا STAFF در همان transaction باقی می‌مانند. payload توکن، contact، contact commitment، proof یا credential ندارد. purpose و وضعیت واقعی رابطه همراه شواهد محلی ثبت می‌شوند.
+- Business worker ابتدا رخدادهای دعوت را به ترتیب همان invitation تحویل می‌دهد؛ رخداد بعدی تا تأیید قبلی claim نمی‌شود. در صورت دریافت acceptance زودتر از creation، Growth با `503 SOURCE_EVENT_NOT_READY` پاسخ می‌دهد تا ارسال‌کننده retry کند. پس از ثبت creation، retry همان source event id ایمن است.
+- رخدادهای 5xx، 408، 425 و 429 دوباره زمان‌بندی می‌شوند؛ خطاهای دائمی به `recovery_needed` می‌روند و با SQL عملیاتی محدود به همان ردیف outbox قابل بررسی/بازپخش‌اند. متن خطا/بدنهٔ درخواست در log ذخیره نمی‌شود.
+- outbox منبع و repository خصوصی ریپوی دیگر خوانده نمی‌شود. هیچ تراکنش توزیع‌شده‌ای ادعا نشده؛ ممکن است Growth موقتاً از منبع عقب بماند، ولی retry و deduplication اثر تکراری را مهار می‌کنند.
+
+اتصال فقط وقتی فعال است که کلیدها، platform ID، origin خصوصی و flag صریح هر owner service تنظیم شوند. Identity و Business هنوز gateهای Development/Testing خود را دارند؛ این کد مجوز انتشار Identity یا فعال‌سازی endpoint عمومی نیست.
+
+در Business، endpointهای خصوصی و feature-gated برای صدور و پذیرش دعوت موجودند. مسیر پذیرش از BFF و صفحه‌های پذیرش دو محصول پیاده شده، اما runtime دوفرانت آن با PostgreSQL/Chromium در این برش دوباره آزموده نشده است؛ صدور هنوز از BFF و UI متصل نیست. در مخزن Communication قرارداد/مستندات وجود دارد، اما provider و adapter اجرایی برای تحویل دعوت پیدا نشد؛ بنابراین صدور دعوت یا ساخت لینک، پیام تحویل‌شده محسوب نمی‌شود.
+
+برش G13 در Business اکنون عملیات خصوصی تأیید مشتری دارد: فقط همان معرف ثابت دعوت که هنوز مالک فعال همان Business است می‌تواند `PendingApproval` را به `Active` ببرد. migration `006_customer_introducer_approval.sql` منبع دعوت/معرف و زمان/actor تأیید را حفظ می‌کند، audit غیرقابل‌تغییر می‌نویسد و `INTRODUCER_APPROVED` را در همان تراکنش در outbox ثبت می‌کند. مسیر BFF نیز با session موجود، CSRF و origin guard پیاده و به‌صورت پیش‌فرض خاموش است. آزمون Business با PostgreSQL این عملیات، retry هم‌زمان، self/cross-business/staff/suspended-introducer ردشده، audit و payload outbox را بررسی کرد؛ مقصد HTTP آن آزمون برای تحویل Growth همچنان in-memory بود.
+
+G13 کامل نیست: در کد فعال Business/BusinessCapability مسیر عملیاتی سفارش/معامله‌ای برای افزودن gate پیدا نشد و این برش grant ساختگی یا endpoint جایگزین ایجاد نکرد. اطلاع‌رسانی نمایش‌نام/تماس معرف و وابستگی I02 نیز باز است. Growth مجوز معامله صادر نمی‌کند و این سیاست آراز به STAFF فقیه‌یار اعمال نمی‌شود.
 
 ## جهت وابستگی
 
@@ -30,13 +61,13 @@ Growth از قراردادهای عمومی دامنه‌های مالک است�
 
 ## قابلیت اعتماد و اجرای هم‌زمان
 
-- ورودی معتبر شامل sourceSystem، eventId، نوع و نسخه، شناسهٔ موضوع، محدوده، occurredAt و correlationId است. recordedAt را گیرنده ثبت می‌کند.
+- ورودی معتبر شامل sourceSystem، eventId، نوع و نسخه، شناسهٔ موضوع، محدوده، occurredAt و evidence مستقل است. recordedAt را Growth ثبت می‌کند؛ `occurredAt: null` برای تاریخ واقعاً نامعلوم پذیرفته می‌شود.
 - ورودی‌ها احراز منبع و مجوز می‌شوند؛ کلاینت نمی‌تواند با ادعای ثبت‌نام، خرید یا تأیید معرف پاداش بسازد.
-- تحویل تکراری انتظار می‌رود. inbox/deduplication و ثبت تراکنشی اثر دامنه با outbox، اثر کسب‌وکاری را تکرارناپذیر می‌کنند.
+- تحویل تکراری انتظار می‌رود. source event ID و digest در همان تراکنش با invitation/attribution ثبت می‌شوند؛ یک ID با payload متفاوت conflict است. این outbox سرویس منبع یا تراکنش توزیع‌شده ایجاد نمی‌کند.
 - علاوه بر eventId، کلید یکتای کسب‌وکاری برای conversion و نسخهٔ برنامه لازم است تا دو شناسهٔ رخداد برای یک خرید، دو پاداش نسازند.
 - سقف کوپن، بودجه و ماندهٔ امتیاز زیر رقابت هم‌زمان نیز باید حفظ شود؛ ارزیابی خواندنی سهمیه مصرف نمی‌کند.
 - رزرو، commit و release با شناسهٔ رزرو و کلید idempotency انجام می‌شوند. انقضا با نهایی‌سازی هم‌زمان سازگار است؛ commit دیررس نباید سهمیهٔ آزادشده را مصرف قطعی فرض کند.
-- رخداد دیررس یا خارج از ترتیب نگهداری و بازپردازش می‌شود؛ استرداد قبل از احراز پاداش نباید بعداً پاداش بی‌پشتوانه ایجاد کند.
+- رخداد دیررس یا خارج از ترتیب با retry منبع بازیابی می‌شود؛ source invitation باید پیش از پذیرش در Growth ثبت شده باشد. بازیابی دستی رخداد terminal در outbox مستند است، اما reconciliation دوره‌ای بین مخازن هنوز پیاده نشده است.
 - تراکنش توزیع‌شده مفروض نیست. خطاهای Finance/Communication با retry کنترل‌شده، reconciliation و وضعیت قابل پیگیری مدیریت می‌شوند؛ ثبت انتساب به موفقیت ارسال پیام وابسته نیست.
 - شناسهٔ رهگیری، مرجع منبع و نسخهٔ سیاست برای حسابرسی نگهداری می‌شوند. payload حساس در لاگ عمومی درج نمی‌شود.
 
@@ -49,3 +80,23 @@ Growth از قراردادهای عمومی دامنه‌های مالک است�
 5. داده و کد معرف فعلی Business/Identity، از جمله introducer_person_id و immutable inviter، تا تدوین قرارداد و تطبیق با Growth حفظ می‌شوند. مرجع مجوز معامله همچنان مالک فعلی است.
 6. cutover باید یک نویسندهٔ مرجع برای انتساب مشخص کند؛ کدهای صادرشده تا پایان اعتبار قابل resolve بمانند. شمارش و نمونه‌های رکورد قبل/بعد تطبیق داده شوند و برنامهٔ بازگشت بدون صدور دوبارهٔ پاداش تهیه شود.
 7. سند معماری Platform و راهنمای ریپوهای مصرف‌کننده در زمان اجرای مهاجرت به این مالکیت ارجاع داده شوند. انتشار این اسناد به‌تنهایی cutover نیست.
+
+## Fresh two-owner delivery verification — 2026-12-03
+
+From the sibling SmartCoreBusiness checkout, set `SMARTCORE_POSTGRES_BIN` to a
+PostgreSQL bin directory and run `npm run test:growth:postgres`. The runner creates
+and stops its own disposable loopback-only cluster and uses separate
+`smartcore_business_test` and `smartcore_growth_test` databases. Versioned
+migrations run as restricted migrators; delivery and Growth queries run as
+restricted runtime logins with forced RLS.
+
+The two PostgreSQL integration tests passed: independent Growth persistence and
+Business outbox → signed HTTP → Growth PostgreSQL. Coverage includes two different
+Business introducers for one Person, atomic approval delivery, retryable rejection
+of acceptance arriving before creation, failure before commit, lost response after
+commit, duplicate acknowledgement, persisted backoff, tenant scope rejection and
+unchanged pre-existing platform attribution/evidence. Platform referral evidence
+is seeded as a fixture through Growth's service; no real Identity referral
+issuance/acceptance or three-owner/browser acceptance is claimed. G10–G14 remain
+open for their remaining requirements. The fresh Identity regression failed in
+PasswordResetChecks; the previous 313-check result remains historical.

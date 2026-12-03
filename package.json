@@ -1,0 +1,15 @@
+{
+  "name": "@smartcore/growth",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "test:unit": "node --test tests/referralAttribution.test.js",
+    "test:postgres": "node --test tests/postgresReferral.integration.test.js",
+    "migrate": "node scripts/migrate.js",
+    "serve:events": "node src/http/growthEventHost.js"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  }
+}

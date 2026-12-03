@@ -2,7 +2,7 @@
 
 زیرسامانهٔ مشترک جذب، معرفی، وفاداری و پیشنهادهای تشویقی در اکوسیستم SmartCore.
 
-**وضعیت:** تعریف دامنه؛ هنوز برنامه، API، پایگاه داده یا سرویس عملیاتی پیاده نشده است.
+**وضعیت:** برش داخلی اولیه و کد integration خصوصی Identity/Business پیاده شده است. آزمون end-to-end با PostgreSQLهای هر سه مالک در این نوبت اجرا نشد؛ اتصال عملیاتی/انتشار عمومی PASS اعلام نمی‌شود.
 
 **نسخهٔ مستندات:** 0.1.0 — 2026-12-02
 
@@ -40,7 +40,60 @@ SmartCoreGrowth ثبت می‌کند چه کسی، توسط چه شخص یا ک�
 - [مراحل پیاده‌سازی و معیارهای پذیرش](docs/ROADMAP.md)
 - [تصمیم معماری استقلال Growth](docs/adr/0001-growth-boundaries.md)
 
-اسناد فنی فعلاً قرارداد طراحی‌اند؛ نام دستورها و رخدادها API تثبیت‌شده محسوب نمی‌شود.
+قراردادهای ورودی در [referral-attribution-v1.schema.json](contracts/referral-attribution-v1.schema.json) و [referral-attribution-v2.schema.json](contracts/referral-attribution-v2.schema.json) نگهداری می‌شوند. v2 برای ارسال owner service، purpose دعوت را صریح می‌کند. receiver داخلی فقط Development/Testing و loopback است؛ این کد endpoint عمومی یا مجوز انتشار Identity نیست.
+
+## اجرای محلی
+
+نیازمندی: Node.js و PostgreSQL اختصاصی آزمون. فرمان‌های زیر را از ریشهٔ این ریپو اجرا کنید:
+
+```powershell
+npm ci
+npm test
+```
+
+برای اجرای receiver محلی، پس از تنظیم مقادیر خصوصی خارج از فایل‌های tracked:
+
+```powershell
+$env:GROWTH_ENVIRONMENT = "Testing"
+$env:GROWTH_DATABASE_URL = "<dedicated Growth runtime connection>"
+$env:GROWTH_PLATFORM_ID = "<platform UUID>"
+$env:GROWTH_IDENTITY_SOURCE_KEY = "<Identity base64url 32-byte key>"
+$env:GROWTH_BUSINESS_SOURCE_KEY = "<Business base64url 32-byte key>"
+npm run serve:events
+```
+
+کلیدهای Identity/Business باید جدا باشند. Identity از
+`Identity:GrowthAttributionDeliveryEnabled`, `Identity:GrowthPlatformId`,
+`Identity:GrowthEventsOrigin` و `Identity:GrowthSourceKey` استفاده می‌کند.
+Business host از `BUSINESS_GROWTH_DELIVERY_ENABLED`,
+`BUSINESS_GROWTH_PLATFORM_ID`, `BUSINESS_GROWTH_EVENTS_ORIGIN` و
+`BUSINESS_GROWTH_SOURCE_KEY` استفاده می‌کند. این flagها پیش‌فرض خاموش‌اند و
+فقط در Development/Testing قابل استفاده‌اند. راهنمای جزئیات قرارداد و retry در
+[INTEGRATION](docs/INTEGRATION.md) است.
+
+آزمون PostgreSQL فقط به `smartcore_growth_test` متصل می‌شود و در صورت نبود
+`GROWTH_TEST_DATABASE_URL` صریحاً skip می‌شود. migration به اتصال جداگانهٔ
+`GROWTH_MIGRATION_DATABASE_URL` با نقش محدود نیاز دارد:
+
+```powershell
+$env:GROWTH_MIGRATION_DATABASE_URL = "<restricted migration connection>"
+npm run migrate
+$env:GROWTH_TEST_DATABASE_URL = "<runtime login for smartcore_growth_test>"
+npm run test:postgres
+```
+
+پیش از اجرا، DBA باید database آزمون را جداگانه بسازد و نقش‌های محدود
+`smartcore_growth_migrator`, `smartcore_growth_runtime` (بدون LOGIN)، و
+`smartcore_growth_runtime_login` را ایجاد کند. Migrator فقط به `CONNECT` و
+`CREATE` روی همان database نیاز دارد؛ runtime login عضو ارث‌برندهٔ نقش runtime
+است. خود migration نقش یا database نمی‌سازد. runtime و login نباید superuser
+یا `BYPASSRLS` باشند و migrator نیز نباید مجوز ساخت role/database یا replication
+داشته باشد.
+فایل [.env.example](.env.example) فقط نام متغیرها را نشان می‌دهد؛ credential را
+در فایل tracked ذخیره نکنید.
+
+`npm run migrate` نسخه و checksum هر migration را در
+`growth.schema_versions` ثبت می‌کند و تغییر فایل migration اجراشده را رد می‌کند.
 
 ## خارج از دامنه
 
@@ -56,4 +109,4 @@ SmartCoreGrowth ثبت می‌کند چه کسی، توسط چه شخص یا ک�
 - [SmartCoreServiceBusiness](https://github.com/amirfassadi/SmartCoreServiceBusiness): مرجع قدیمی برای استفادهٔ مجدد از طراحی و کد؛ مالک فعال دامنه نیست.
 - [SmartCoreIOT](https://github.com/amirfassadi/SmartCoreIOT): دارای کد اولیهٔ معرفی در ثبت‌نام؛ نیازمند بررسی و مهاجرت تدریجی.
 
-وجود این مستندات به معنی مهاجرت داده یا تغییر قرارداد هیچ‌یک از ریپوهای دیگر نیست.
+وجود این مستندات و برش داخلی به معنی مهاجرت داده یا تغییر قرارداد هیچ‌یک از ریپوهای دیگر نیست. برای جزئیات [مرز integration](docs/INTEGRATION.md) و وضعیت [roadmap](docs/ROADMAP.md) را ببینید.
