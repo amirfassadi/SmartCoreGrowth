@@ -3,6 +3,7 @@ import pg from "pg";
 import { ReferralAttributionService } from "../application/referralAttributionService.js";
 import { PostgresReferralAttributionRepository } from "../storage/postgresReferralAttributionRepository.js";
 import { createGrowthEventHandler } from "./growthEventHandler.js";
+import { createPlatformReferralHandler } from "./platformReferralHandler.js";
 
 const environment = process.env.GROWTH_ENVIRONMENT;
 if (!["Development", "Testing"].includes(environment)) {
@@ -30,7 +31,14 @@ if (!database || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 }
 const identityKey = decodeKey(process.env.GROWTH_IDENTITY_SOURCE_KEY);
 const businessKey = decodeKey(process.env.GROWTH_BUSINESS_SOURCE_KEY);
-if (identityKey.equals(businessKey)) throw new Error("Growth source keys must be distinct");
+const platformReferralsEnabled = process.env.GROWTH_PLATFORM_REFERRALS_ENABLED === "true";
+const identityBffKey = platformReferralsEnabled
+  ? decodeKey(process.env.GROWTH_IDENTITY_BFF_SOURCE_KEY)
+  : null;
+if (identityKey.equals(businessKey)
+  || identityBffKey && (identityKey.equals(identityBffKey) || businessKey.equals(identityBffKey))) {
+  throw new Error("Growth source keys must be distinct");
+}
 
 const port = Number(process.env.GROWTH_HTTP_PORT ?? "5188");
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid Growth HTTP port");
@@ -43,11 +51,15 @@ const service = new ReferralAttributionService({
 const sources = new Map([
   ["identity", { sourceSystem: "IDENTITY", platformId: platformId.toLowerCase(), key: identityKey }],
   ["business", { sourceSystem: "BUSINESS", platformId: platformId.toLowerCase(), key: businessKey }],
+  ...(identityBffKey ? [
+    ["identity-bff", { sourceSystem: "GROWTH_REFERRAL", platformId: platformId.toLowerCase(), key: identityBffKey }],
+  ] : []),
 ]);
 const handle = createGrowthEventHandler({
   sources,
   recordEvent: (event, principal) => service.record(event, principal),
 });
+const handlePlatformReferral = createPlatformReferralHandler({ sources, referrals: service });
 
 async function readBody(request) {
   const chunks = [];
@@ -72,6 +84,10 @@ const server = createServer((request, response) => {
       response.writeHead(403, { "Cache-Control": "no-store" }).end();
       return;
     }
+    if (request.url?.startsWith("/internal/v1/platform-referrals/") && !platformReferralsEnabled) {
+      response.writeHead(404, { "Cache-Control": "no-store" }).end();
+      return;
+    }
     let body;
     try {
       body = await readBody(request);
@@ -82,9 +98,16 @@ const server = createServer((request, response) => {
       }
       throw error;
     }
-    await handle(request, response, body);
+    if (request.url?.startsWith("/internal/v1/platform-referrals/")) {
+      await handlePlatformReferral(request, response, body);
+    } else {
+      await handle(request, response, body);
+    }
   })().catch((error) => {
-    console.error(`Growth event receiver unavailable (${error?.name ?? "Error"})`);
+    const category = typeof error?.code === "string" && /^[0-9A-Z]{5}$/.test(error.code)
+      ? `PostgreSQL ${error.code}`
+      : error?.name ?? "Error";
+    console.error(`Growth event receiver unavailable (${category})`);
     if (!response.headersSent) response.writeHead(503, { "Cache-Control": "no-store" }).end();
     else response.destroy();
   });

@@ -111,6 +111,43 @@ test("PostgreSQL attribution persistence, deduplication, races, lifecycle and te
     const growthPrincipal = { sourceSystem: "GROWTH_REFERRAL", platformId };
     const identityPrincipal = { sourceSystem: "IDENTITY", platformId };
     const businessPrincipal = (id) => ({ sourceSystem: "BUSINESS", platformId, businessId: id });
+    const referralPlatformId = uuid();
+    const referralIssuer = { sourceSystem: "GROWTH_REFERRAL", platformId: referralPlatformId };
+    const referralIdentity = { sourceSystem: "IDENTITY", platformId: referralPlatformId };
+    const referralReferrerId = uuid();
+    const referralPersonId = uuid();
+    const issuedReferral = await service.issuePlatformReferral(
+      { referrerPersonId: referralReferrerId, lifetimeSeconds: 3600 }, referralIssuer,
+    );
+    const resolvedReferral = await service.resolvePlatformReferral(
+      { token: issuedReferral.token }, referralIssuer,
+    );
+    assert.equal(resolvedReferral.valid, true);
+    assert.equal(Number.isFinite(Date.parse(resolvedReferral.expiresAt)), true);
+    const referralAcceptedAt = new Date().toISOString();
+    const referralAcceptance = await service.acceptPlatformReferral({
+      token: issuedReferral.token,
+      personId: referralPersonId,
+      sourceEventId: uuid(),
+      acceptedAt: referralAcceptedAt,
+    }, referralIdentity);
+    assert.equal(referralAcceptance.attribution.resolution, "PRIMARY");
+    const repeatedReferralAcceptance = await service.acceptPlatformReferral({
+      token: issuedReferral.token,
+      personId: referralPersonId,
+      sourceEventId: uuid(),
+      acceptedAt: new Date().toISOString(),
+    }, referralIdentity);
+    assert.equal(repeatedReferralAcceptance.attribution.resolution, "DUPLICATE");
+    await assert.rejects(service.acceptPlatformReferral({
+      token: issuedReferral.token,
+      personId: uuid(),
+      sourceEventId: uuid(),
+      acceptedAt: new Date().toISOString(),
+    }, referralIdentity), (error) => error.code === "REFERRAL_NOT_ACCEPTABLE");
+    assert.equal((await service.resolvePlatformReferral(
+      { token: issuedReferral.token }, referralIssuer,
+    )).valid, false);
     const platformInviteId = `growth-${uuid()}`;
     const platformInvite = invitation({
       platformId, referrerId, sourceSystem: "GROWTH_REFERRAL",
@@ -147,6 +184,69 @@ test("PostgreSQL attribution persistence, deduplication, races, lifecycle and te
     });
     assert.equal((await repository.record(competingAcceptance, identityPrincipal))
       .attribution.resolution, "COMPETING");
+
+    const sequentialPersonId = uuid();
+    const primaryReferrerId = uuid();
+    const competingReferrerId = uuid();
+    const primaryInvitationId = `growth-sequential-primary-${uuid()}`;
+    const competingInvitationId = `growth-sequential-competing-${uuid()}`;
+    for (const [invitationId, invitationReferrerId] of [
+      [primaryInvitationId, primaryReferrerId],
+      [competingInvitationId, competingReferrerId],
+    ]) {
+      await repository.record(invitation({
+        platformId, referrerId: invitationReferrerId, sourceSystem: "GROWTH_REFERRAL",
+        invitationId, createdAt, expiresAt,
+      }), growthPrincipal);
+    }
+    const primaryAcceptance = acceptance({
+      platformId, subjectId: sequentialPersonId, sourceSystem: "IDENTITY",
+      invitationId: primaryInvitationId, occurredAt: now,
+    });
+    assert.equal((await repository.record(primaryAcceptance, identityPrincipal))
+      .attribution.resolution, "PRIMARY");
+    const competingSequentialAcceptance = acceptance({
+      platformId, subjectId: sequentialPersonId, sourceSystem: "IDENTITY",
+      invitationId: competingInvitationId, occurredAt: now,
+    });
+    assert.equal((await repository.record(competingSequentialAcceptance, identityPrincipal))
+      .attribution.resolution, "COMPETING");
+    const sequentialEvidence = await pool.query(
+      `SELECT invitation.referrer_id AS invitation_referrer_id,
+              invitation_event.resolution AS invitation_resolution,
+              evidence.resolution AS evidence_resolution,
+              revision.referrer_id AS current_referrer_id
+       FROM growth.referral_invitation_events invitation_event
+       JOIN growth.referral_attribution_evidence evidence
+         ON evidence.source_system = invitation_event.source_system
+        AND evidence.source_event_id = invitation_event.source_event_id
+       JOIN growth.referral_attributions attribution
+         ON attribution.id = evidence.attribution_id
+       JOIN growth.referral_invitations invitation
+         ON invitation.id = invitation_event.invitation_id
+       JOIN growth.referral_attribution_revisions revision
+         ON revision.attribution_id = attribution.id
+        AND revision.revision = attribution.current_revision
+       WHERE invitation_event.subject_id = $1
+         AND invitation_event.event_type = 'INVITATION_ACCEPTED'
+       ORDER BY invitation.referrer_id`,
+      [sequentialPersonId],
+    );
+    const expectedSequentialEvidence = [
+      {
+        invitation_referrer_id: competingReferrerId,
+        invitation_resolution: "CONFLICT",
+        evidence_resolution: "COMPETING",
+        current_referrer_id: primaryReferrerId,
+      },
+      {
+        invitation_referrer_id: primaryReferrerId,
+        invitation_resolution: "PRIMARY",
+        evidence_resolution: "PRIMARY",
+        current_referrer_id: primaryReferrerId,
+      },
+    ].sort((left, right) => left.invitation_referrer_id.localeCompare(right.invitation_referrer_id));
+    assert.deepEqual(sequentialEvidence.rows, expectedSequentialEvidence);
 
     await assert.rejects(
       repository.record({ ...firstAcceptance, evidenceReference: "tampered-reference" }, identityPrincipal),

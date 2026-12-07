@@ -1,12 +1,12 @@
 # نقشهٔ پیاده‌سازی و پذیرش
 
-وضعیت تازهٔ بازبینی 2026-12-03: Business برابر 41/41 واحد و 4/4 PostgreSQL پاس شد؛ Growth برابر 8/8 unit/HTTP و harness مستقل دو دیتابیس Business/Growth برابر 2/2 پاس شد. Identity/BFF با SDK محلی `10.0.100` build شد و regression کامل PostgreSQL در دو اجرای تازه، هر بار 313 check را پاس کرد. دو شکست تاریخی PasswordResetChecks با limitهای دست‌نخورده تکرار نشدند؛ diagnostics جدید زمان کار DB را از زمان پاسخ جدا می‌کند. G10–G14 همچنان بازند.
+وضعیت تازهٔ بازبینی 2026-12-03: Business برابر 41/41 واحد و 4/4 PostgreSQL پاس شد؛ Growth برابر 8/8 unit/HTTP و harness مستقل Business/Growth برابر 2/2 پاس شد. Identity/BFF با SDK محلی `10.0.100` build شد و regression کامل PostgreSQL در دو اجرای تازه، هر بار 313 check را پاس کرد. در اجرای سه‌مالکی تازه، 3/3 آزمون PostgreSQL گذشت و مسیر واقعی Identity registration/Ready/outbox → Growth PostgreSQL و پذیرش دو دعوت Business از HTTP آزموده شد. G10 و G11 پیشرفت مهم دارند، ولی به‌دلیل نبود پذیرش BFF برای صدور referral و edge caseهای باقی‌مانده بسته نیستند؛ G12–G14 بازند.
 
 ## روش ثبت پیشرفت
 
 [صفحهٔ پیگیری SmartCoreGrowth در نوشن](https://app.notion.com/p/42b9c337afde815cb965f650f25cd36f)
 
-آخرین تطبیق: 2026-12-03؛ G09 در PostgreSQL اختصاصی دوباره اجرا شد. G13 در Business تا migration، عملیات تأیید، BFF route و آزمون PostgreSQL پیش رفت، اما gate معامله و پذیرش مرورگر هنوز باز است؛ تحویل Business به Growth PostgreSQL در harness دو‌مالک اکنون پاس شده است. صفحهٔ Notion به دلیل sign-in/403 در دسترس نبود؛ شواهد در ROADMAP محلی ثبت می‌شوند و همگام‌سازی Notion باز است.
+آخرین تطبیق: 2026-12-03؛ G09 در PostgreSQL اختصاصی دوباره اجرا شد. B2 آراز نیز با Growth PostgreSQL ایزوله و Chromium واقعی اجرا شد: صدور/resolve/revoke از نشست BFF، ثبت‌نام referral‌دار، fallback ثبت‌نام برای referral نامعتبر/لغوشده و retry پس از قطعی Growth پاس شدند. G10 به‌دلیل پوشش‌نداشتن expiry و referralهای پلتفرمی رقابتی باز است. G13 در Business تا migration، عملیات تأیید، BFF route و آزمون PostgreSQL پیش رفت، اما gate معامله باز است. صفحهٔ Notion به دلیل sign-in/403 در دسترس نبود؛ شواهد در ROADMAP محلی ثبت می‌شوند و همگام‌سازی Notion باز است.
 
 تیک یعنی همان خروجی مشخص با شواهد گزارش‌شده تکمیل شده؛ به معنی commit، push، deploy یا آمادگی عملیاتی نیست. تسک نیمه‌تمام بدون تیک می‌ماند و بخش انجام‌شده در توضیحش ذکر می‌شود. پس از هر برش، شناسهٔ تسک، شاهد، محدودیت و وضعیت آن در همین فایل و صفحهٔ مرتبط نوشن به‌روز شود. همگام‌سازی خودکار یا زمان‌بندی‌شده‌ای فعال نیست.
 
@@ -16,6 +16,8 @@
 - گزارش اتصال: `copilot-reports/GROWTH_PHASE1_INTEGRATION_2026-12-03.md` در ریشهٔ workspace.
 - گزارش پیشرفت این اجرا: `copilot-reports/GROWTH_PHASE1_PROGRESS_2026-12-03.md`.
 - گزارش بازبینی تازه: `copilot-reports/GROWTH_PHASE1_REVIEW_AND_DELIVERY_2026-12-03.md`. وضعیت انتشار و SHA باید با نتیجهٔ واقعی push تطبیق داده شود؛ SHA قدیمی شاهد تغییرات محلی نیست.
+- گزارش اجرای سه‌مالکی: `copilot-reports/GROWTH_PHASE1_G10_G11_2026-12-03.md`.
+- گزارش آزمون Araz BFF/Chromium و fallback/retry: `copilot-reports/GROWTH_PHASE1_AZAR_BFF_REFERRAL_2026-12-03.md`.
 
 ## مرحلهٔ ۱: قرارداد و ثبت منشأ معرفی
 
@@ -28,15 +30,15 @@
 - [x] G07 — آزمون Business PostgreSQL → HTTP امضاشده → handler Growth، با retry و deduplication؛ مقصد این آزمون in-memory است.
 - [x] G08 — آزمون‌های گزارش‌شده: Growth برابر 9/9، Business برابر 38/38 واحد و 4/4 PostgreSQL.
 - [x] G09 — build API، BFF host و آزمون‌های Identity با SDK محلی `10.0.100`؛ دو regression تازه روی PostgreSQL اختصاصی، هرکدام 313 check، پاس شدند. حد `<300ms` و توزیع timing تغییر نکردند. diagnostics نشان دادند یک اجرای تازه تنها outlier کار 284ms در initiation-decoy داشت و initiation-suppressed زیر 223ms ماند؛ اجرای بعدی بدون overrun بود. شکست تاریخی 439.8922ms دقیقاً قابل انتساب نیست، چون لاگ قدیمی تفکیک work از scheduling نداشت؛ در دو اجرای تازه تکرار نشد.
-- [ ] G10 — مسیر قبلی Ready → Identity outbox → Growth PostgreSQL برای ثبت‌نام بدون معرف و retry/deduplication آزموده شده، اما هنوز referral پلتفرمی واقعی نیست: Start/Verify Identity ورودی invitation ندارند؛ Growth host فقط event sources Identity/Business را می‌پذیرد و مسیر issue/consume احرازشده برای `GROWTH_REFERRAL` وجود ندارد. حفظ معرف پلتفرمی هنوز با ثبت‌نام و زمان پذیرش واقعی اثبات نشده است.
-- [ ] G11 — `npm run test:growth` با PostgreSQLهای موقت و مستقل Business/Growth، 2/2 پاس شد: دو معرف کسب‌وکاری، `INTRODUCER_APPROVED`، retry قبل/بعد commit مقصد، backoff، out-of-order، tenant isolation و حفظ attribution پلتفرمیِ fixture. هنوز Identity DB/registration و referral issuance واقعی داخل harness نیست؛ G11 سه‌مالک تکمیل نشده است.
+- [ ] G10 — `npm run test:growth` مسیر سه‌مالک API/DB را پوشش می‌دهد. افزون بر آن، اجرای تازهٔ P01 B2 با Chromium واقعی Araz صدور، resolve و revoke را از نشست احرازشدهٔ BFF انجام داد؛ ثبت‌نام referral‌دار، تأیید تماس، Ready، outbox Identity و attribution در Growth PostgreSQL جداگانه تأیید شد. ثبت‌نام مستقیم نیز بدون attribution بود؛ توکن نامعتبر و لغوشده مانع Ready نشدند و attribution نساختند. هنگام توقف Growth، Ready/outbox باقی ماند و پس از restart مقصد با retry تحویل شد. موارد expiry end-to-end، referralهای پلتفرمی رقابتی و پذیرش تکراری/هم‌زمان هنوز اجرا نشده‌اند؛ G10 باز است.
+- [ ] G11 — harness سه‌مالک با سه PostgreSQL مستقل و APIهای HTTP واقعی در اجرای تازهٔ `npm run test:growth` برابر 3/3 پاس شد. ثبت‌نام/Ready/outbox، retry پس از commit Growth و restart receiver، و پذیرش دعوت CUSTOMER همان Person در دو Business با معرف‌های متفاوت آزموده شدند؛ پذیرش هم‌زمان Business idempotent بود، رابطه‌ها `PendingApproval` ماندند و attribution پلتفرمی تغییر نکرد. آزمون تازهٔ Araz BFF/Chromium مسیر صدور پلتفرمی را نیز از مرورگر پوشش می‌دهد، اما آزمون سه‌مالک browser-based نیست. expiry/revoke/invalid-token در سناریوی کامل سه‌مالک، شکست پس از restart فرستنده، رقابت referral پلتفرمی و gate مجوز معامله هنوز پوشش end-to-end ندارند؛ G11 باز است.
 - [ ] G12 — BFF/UI مسیر پذیرش موجود دارد، اما BFF برای صدور invitation route ندارد و provider/adapter اجرایی Communication پیدا نشد. اتصال کامل صدور، پذیرش در دو فرانت و تحویل پیام باز است؛ token/link تحویل پیام نیست.
 - [ ] G13 — تأیید همان مالک فعال و معرف ثبت‌شده، منع self/cross-business/STAFF/معرف معلق، audit و outbox اتمیک در Business پیاده و آزموده شد؛ تحویل Growth در harness دو‌مالک واقعی پاس شد. BFF route هنوز با Chromium بررسی نشده و مسیر عملیاتی معامله در Business، BusinessCapability، Inventory، Finance، Reservation، Resource یا ServiceBusiness پیدا نشد؛ gate معامله و پذیرش کامل باز است.
 - [ ] G14 — پذیرش نهایی مرحلهٔ ۱ با شواهد end-to-end؛ تکمیل اجزای داخلی به‌تنهایی کافی نیست.
 
 پذیرش: سناریوی علی/رضا/مریم/حسن در سند مدل اجرا شود؛ دعوت‌های رقابتی، تحویل تکراری و ورود مستقیم آزموده شوند؛ دسترسی میان دو Business رد شود و اصلاح مجاز تاریخچهٔ قابل بازیابی داشته باشد. ثبت معرفی به Business نباید معرف پلتفرم را عوض کند یا مجوز معامله بسازد.
 
-**پیشرفت فعلی:** G01–G09 بسته‌اند. دو regression تازهٔ Identity روی SDK محلی/PG اختصاصی، هرکدام 313 check، با همان timing guards پاس شد؛ outlier تاریخی بازتولید نشد و علت دقیق آن قطعی نیست. Business `npm run test:all`: 41/41 unit و 4/4 PostgreSQL؛ Growth `npm test`: 8 پاس و 1 PostgreSQL test skip به‌علت نبود URL؛ `npm run test:growth`: 2/2 در دو DB مستقل واقعی. این harness دو‌مالک است و platform referral آن fixture است. G10–G12 هنوز مسیرهای کامل ندارند؛ G13 تأیید Business و تحویل Growth را دارد ولی BFF/Chromium و transaction gate ندارد. G14 باز است. Notion در دسترس نبود؛ همگام‌سازی خارجی انجام نشده. دادهٔ عملیاتی IoT، پاداش یا تخفیف مهاجرت/فعال نشد.
+**پیشرفت فعلی:** G01–G09 بسته‌اند. دو regression Identity تاریخی در PostgreSQL اختصاصی هرکدام 313 check را پاس کرده‌اند؛ outlier timing قبلی بازتولید نشد و علتش قطعی نیست. اجرای تازهٔ `npm run test:growth` با سه DB مستقل و APIهای واقعی، 3/3 پاس شد. اجرای تازهٔ P01 B2 نیز مسیر واقعی Araz BFF/Chromium را برای صدور، resolve و revoke referral پلتفرمی، ثبت‌نام و OTP، Ready/outbox و PostgreSQL Growth آزمود؛ ثبت‌نام مستقیم بدون attribution، fallback برای توکن malformed/لغوشده، و retry بعد از توقف/restart گیرنده هم پاس شدند. بنابراین ادعای قبلیِ «صدور فقط با کلید service-level و بدون BFF» برای شواهد جدید دیگر صدق نمی‌کند. G10/G11 همچنان به‌خاطر expiry و رقابت referral پلتفرمی، failure modes باقیماندهٔ سه‌مالک و gate معامله بازند. G12 باز است؛ G13 تأیید Business و تحویل Growth دارد اما gate معامله هنوز اثبات نشده؛ G14 باز است. گزارش تازهٔ این برش: `copilot-reports/GROWTH_PHASE1_AZAR_BFF_REFERRAL_2026-12-03.md`. Notion همگام نشد؛ commit، push، deploy یا تغییر دادهٔ عملیاتی انجام نشد. IoT، پاداش و تخفیف خارج از scope ماندند.
 
 ## مرحلهٔ ۲: کد معرفی و مهاجرت
 
