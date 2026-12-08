@@ -189,10 +189,10 @@ test("PostgreSQL attribution persistence, deduplication, races, lifecycle and te
     const primaryReferrerId = uuid();
     const competingReferrerId = uuid();
     const primaryInvitationId = `growth-sequential-primary-${uuid()}`;
-    const competingInvitationId = `growth-sequential-competing-${uuid()}`;
+    const sequentialCompetingInvitationId = `growth-sequential-competing-${uuid()}`;
     for (const [invitationId, invitationReferrerId] of [
       [primaryInvitationId, primaryReferrerId],
-      [competingInvitationId, competingReferrerId],
+      [sequentialCompetingInvitationId, competingReferrerId],
     ]) {
       await repository.record(invitation({
         platformId, referrerId: invitationReferrerId, sourceSystem: "GROWTH_REFERRAL",
@@ -207,11 +207,17 @@ test("PostgreSQL attribution persistence, deduplication, races, lifecycle and te
       .attribution.resolution, "PRIMARY");
     const competingSequentialAcceptance = acceptance({
       platformId, subjectId: sequentialPersonId, sourceSystem: "IDENTITY",
-      invitationId: competingInvitationId, occurredAt: now,
+      invitationId: sequentialCompetingInvitationId, occurredAt: now,
     });
     assert.equal((await repository.record(competingSequentialAcceptance, identityPrincipal))
       .attribution.resolution, "COMPETING");
-    const sequentialEvidence = await pool.query(
+    const sequentialEvidenceClient = await pool.connect();
+    let sequentialEvidence;
+    try {
+      await sequentialEvidenceClient.query("BEGIN READ ONLY");
+      await sequentialEvidenceClient.query("SELECT set_config('growth.platform_id', $1, true)", [platformId]);
+      await sequentialEvidenceClient.query("SELECT set_config('growth.business_id', $1, true)", [""]);
+      sequentialEvidence = await sequentialEvidenceClient.query(
       `SELECT invitation.referrer_id AS invitation_referrer_id,
               invitation_event.resolution AS invitation_resolution,
               evidence.resolution AS evidence_resolution,
@@ -230,8 +236,15 @@ test("PostgreSQL attribution persistence, deduplication, races, lifecycle and te
        WHERE invitation_event.subject_id = $1
          AND invitation_event.event_type = 'INVITATION_ACCEPTED'
        ORDER BY invitation.referrer_id`,
-      [sequentialPersonId],
-    );
+        [sequentialPersonId],
+      );
+      await sequentialEvidenceClient.query("COMMIT");
+    } catch (error) {
+      await sequentialEvidenceClient.query("ROLLBACK");
+      throw error;
+    } finally {
+      sequentialEvidenceClient.release();
+    }
     const expectedSequentialEvidence = [
       {
         invitation_referrer_id: competingReferrerId,
