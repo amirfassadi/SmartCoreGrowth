@@ -1,5 +1,9 @@
-import { randomUUID } from "node:crypto";
-import { ReferralAttributionError, referralEventDigest } from "../referral/referralAttribution.js";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  normalizeReferralEvent,
+  ReferralAttributionError,
+  referralEventDigest,
+} from "../referral/referralAttribution.js";
 
 const INVITATION_EVENTS = new Set([
   "INVITATION_CREATED", "INVITATION_ACCEPTED", "INVITATION_REVOKED", "INVITATION_EXPIRED",
@@ -19,13 +23,45 @@ export class PostgresReferralAttributionRepository {
     this.pool = pool;
   }
 
-  async record(event, principal) {
+  async record(event, principal, capability = {}) {
     const client = await this.pool.connect();
     let releaseError;
     try {
       await client.query("BEGIN");
       await this.#setScope(client, event.targetPlatformId, event.targetBusinessId, event.sourceSystem);
-      const sourceEventId = await this.#recordSourceEvent(client, event);
+      if (ATTRIBUTION_EVENTS.has(event.eventType)) {
+        await this.#lockAttributionScope(client, event);
+      }
+      let tokenInvitation = null;
+      if (capability.tokenDigest) {
+        if (event.sourceSystem !== "IDENTITY" || event.eventType !== "INVITATION_ACCEPTED"
+          || !Buffer.isBuffer(capability.tokenDigest) || capability.tokenDigest.length !== 32) {
+          throw new ReferralAttributionError("Platform referral capability is invalid", "REFERRAL_NOT_ACCEPTABLE");
+        }
+        tokenInvitation = await client.query(
+          `SELECT i.source_invitation_id
+           FROM growth.platform_referral_capabilities c
+           JOIN growth.referral_invitations i ON i.id = c.invitation_id
+           WHERE c.target_platform_id = $1 AND c.token_digest = $2
+             AND i.context_type = 'PLATFORM_PERSON_ACQUISITION'
+             AND i.target_business_id IS NULL
+           FOR UPDATE OF c`,
+          [event.targetPlatformId, capability.tokenDigest],
+        );
+        if (tokenInvitation.rowCount !== 1) {
+          throw new ReferralAttributionError("Platform referral is not acceptable", "REFERRAL_NOT_ACCEPTABLE");
+        }
+        event = Object.freeze({
+          ...event,
+          sourceInvitationId: tokenInvitation.rows[0].source_invitation_id,
+        });
+      }
+
+      const sourceEventId = await this.#recordSourceEvent(
+        client,
+        event,
+        capability.tokenDigest ?? null,
+      );
       if (!sourceEventId) {
         await client.query("COMMIT");
         return { duplicate: true, attribution: null };
@@ -35,14 +71,42 @@ export class PostgresReferralAttributionRepository {
       let invitationResolution = "OBSERVED";
       if (event.eventType === "INVITATION_CREATED") {
         invitation = await this.#createInvitation(client, event, sourceEventId);
+        if (capability.issueTokenDigest) {
+          if (event.contextType !== "PLATFORM_PERSON_ACQUISITION"
+            || event.sourceSystem !== "GROWTH_REFERRAL"
+            || !Buffer.isBuffer(capability.issueTokenDigest)
+            || capability.issueTokenDigest.length !== 32) {
+            throw new ReferralAttributionError("Platform referral issuance is invalid");
+          }
+          await client.query(
+            `INSERT INTO growth.platform_referral_capabilities
+               (invitation_id, target_platform_id, token_digest)
+             VALUES ($1,$2,$3)`,
+            [invitation.id, event.targetPlatformId, capability.issueTokenDigest],
+          );
+        }
       } else if (INVITATION_EVENTS.has(event.eventType)) {
         invitation = await this.#getInvitation(client, event, true);
         if (event.eventType === "INVITATION_ACCEPTED") {
+          if (capability.tokenDigest) {
+            await this.#consumePlatformReferral(
+              client, invitation, capability.tokenDigest, event.subjectId, event.occurredAt,
+            );
+          }
           invitationResolution = await this.#resolveAcceptance(client, invitation, event);
+          if (invitationResolution === "PRIMARY") {
+            const existing = await this.#existingAttribution(client, event);
+            if (existing && existing.invitation_id !== invitation.id) {
+              invitationResolution = "CONFLICT";
+            }
+          }
         } else if (event.eventType === "INVITATION_EXPIRED"
           && !invitation.invalidation_after_expiry) {
           throw new ReferralAttributionError("Expiry evidence predates the invitation expiry", "INVALID_INVITATION_EVENT");
         } else if (event.eventType === "INVITATION_REVOKED" || event.eventType === "INVITATION_EXPIRED") {
+          if (capability.revokeActorId) {
+            await this.#revokePlatformReferral(client, invitation, capability.revokeActorId, event.occurredAt);
+          }
           invitationResolution = await this.#resolveInvalidation(client, invitation, event);
         }
         await client.query(
@@ -57,7 +121,9 @@ export class PostgresReferralAttributionRepository {
 
       let attribution = null;
       if (ATTRIBUTION_EVENTS.has(event.eventType)
-        && (event.eventType !== "INVITATION_ACCEPTED" || invitationResolution === "PRIMARY")) {
+        && (event.eventType !== "INVITATION_ACCEPTED"
+          || invitationResolution === "PRIMARY" || invitationResolution === "CONFLICT"
+            && await this.#existingAttribution(client, event))) {
         const values = this.#attributionValues(event, invitation);
         attribution = await this.#establishAttribution(client, event, sourceEventId, values, principal);
       } else if (event.eventType === "INVITATION_ACCEPTED" && invitationResolution === "DUPLICATE") {
@@ -80,7 +146,7 @@ export class PostgresReferralAttributionRepository {
         );
       }
       await client.query("COMMIT");
-      return { duplicate: false, attribution };
+      return { duplicate: false, attribution, invitationId: invitation?.id ?? null };
     } catch (error) {
       try {
         await client.query("ROLLBACK");
@@ -95,6 +161,42 @@ export class PostgresReferralAttributionRepository {
     } finally {
       client.release(releaseError);
     }
+  }
+
+  async resolvePlatformReferralCapability(tokenDigest, platformId) {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN READ ONLY");
+      await this.#setScope(client, platformId, null, "GROWTH_REFERRAL");
+      const result = await client.query(
+        `SELECT i.expires_at
+         FROM growth.platform_referral_capabilities c
+         JOIN growth.referral_invitations i ON i.id = c.invitation_id
+         WHERE c.target_platform_id = $1 AND c.token_digest = $2
+           AND c.revoked_at IS NULL AND c.accepted_at IS NULL
+           AND i.expires_at > clock_timestamp()
+           AND i.context_type = 'PLATFORM_PERSON_ACQUISITION'
+           AND i.target_business_id IS NULL`,
+        [platformId.toLowerCase(), tokenDigest],
+      );
+      await client.query("COMMIT");
+      return result.rowCount === 1
+        ? { valid: true, expiresAt: result.rows[0].expires_at }
+        : null;
+    } catch (error) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError], "Referral resolve and rollback both failed");
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async acceptPlatformReferral(event, principal, { tokenDigest }) {
+    return this.record(event, principal, { tokenDigest });
   }
 
   async getBusinessHistory(businessId, personId, platformId) {
@@ -215,7 +317,10 @@ export class PostgresReferralAttributionRepository {
     }
   }
 
-  async #recordSourceEvent(client, event) {
+  async #recordSourceEvent(client, event, supplementalDigest = null) {
+    const digest = supplementalDigest
+      ? createHash("sha256").update(referralEventDigest(event)).update(supplementalDigest).digest()
+      : referralEventDigest(event);
     const result = await client.query(
       `INSERT INTO growth.referral_source_events
          (source_system, source_event_id, schema_version, event_type, context_type,
@@ -235,7 +340,7 @@ export class PostgresReferralAttributionRepository {
         event.relationshipStatus, event.occurredAt, event.evidenceSource, event.evidenceReference,
         event.correction?.attributionId ?? null, event.correction?.actorId ?? null,
         event.correction?.reason?.trim() ?? null,
-        referralEventDigest(event)],
+        digest],
     );
     if (result.rowCount === 1) return result.rows[0].source_event_id;
     const existing = await client.query(
@@ -243,10 +348,88 @@ export class PostgresReferralAttributionRepository {
        WHERE source_system = $1 AND source_event_id = $2`,
       [event.sourceSystem, event.sourceEventId],
     );
-    if (existing.rowCount !== 1 || !existing.rows[0].payload_digest.equals(referralEventDigest(event))) {
+    if (existing.rowCount !== 1 || !existing.rows[0].payload_digest.equals(digest)) {
       throw new ReferralAttributionError("Event ID was replayed with different evidence", "EVENT_ID_CONFLICT");
     }
     return null;
+  }
+
+  async #consumePlatformReferral(client, invitation, tokenDigest, personId, acceptedAt) {
+    if (invitation.context_type !== "PLATFORM_PERSON_ACQUISITION"
+      || invitation.target_business_id !== null
+      || !invitation.acceptance_before_expiry) {
+      throw new ReferralAttributionError("Platform referral is not acceptable", "REFERRAL_NOT_ACCEPTABLE");
+    }
+
+    const capability = await client.query(
+      `SELECT revoked_at, accepted_person_id, accepted_at
+       FROM growth.platform_referral_capabilities
+       WHERE invitation_id = $1 AND target_platform_id = $2 AND token_digest = $3
+       FOR UPDATE`,
+      [invitation.id, invitation.target_platform_id, tokenDigest],
+    );
+    if (capability.rowCount !== 1) {
+      throw new ReferralAttributionError("Platform referral is not acceptable", "REFERRAL_NOT_ACCEPTABLE");
+    }
+    const row = capability.rows[0];
+    if (row.revoked_at !== null && row.revoked_at <= new Date(acceptedAt)
+      || row.accepted_person_id !== null && row.accepted_person_id !== personId) {
+      throw new ReferralAttributionError("Platform referral is not acceptable", "REFERRAL_NOT_ACCEPTABLE");
+    }
+    if (row.accepted_person_id === null) {
+      await client.query(
+        `UPDATE growth.platform_referral_capabilities
+         SET accepted_person_id = $2, accepted_at = $3
+         WHERE invitation_id = $1`,
+        [invitation.id, personId, acceptedAt],
+      );
+    }
+  }
+
+  async #lockAttributionScope(client, event) {
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))",
+      [
+        `${event.contextType}:${event.subjectType}:${event.targetPlatformId}`,
+        `${event.subjectId}:${event.targetBusinessId ?? ""}`,
+      ],
+    );
+  }
+
+  async #existingAttribution(client, event) {
+    const result = await client.query(
+      `SELECT revision.invitation_id
+       FROM growth.referral_attributions attribution
+       JOIN growth.referral_attribution_revisions revision
+         ON revision.attribution_id = attribution.id
+        AND revision.revision = attribution.current_revision
+       WHERE attribution.context_type = $1 AND attribution.subject_type = $2
+         AND attribution.subject_id = $3 AND attribution.target_platform_id = $4
+         AND attribution.target_business_id IS NOT DISTINCT FROM $5
+       FOR UPDATE OF attribution`,
+      [event.contextType, event.subjectType, event.subjectId,
+        event.targetPlatformId, event.targetBusinessId],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  async #revokePlatformReferral(client, invitation, actorPersonId, revokedAt) {
+    if (invitation.context_type !== "PLATFORM_PERSON_ACQUISITION"
+      || invitation.target_business_id !== null
+      || invitation.referrer_type !== "PERSON"
+      || invitation.referrer_id !== actorPersonId) {
+      throw new ReferralAttributionError("Platform referral is not revocable", "REFERRAL_NOT_FOUND");
+    }
+    const result = await client.query(
+      `UPDATE growth.platform_referral_capabilities
+       SET revoked_at = COALESCE(revoked_at, $2)
+       WHERE invitation_id = $1 AND accepted_at IS NULL
+       RETURNING invitation_id`,
+      [invitation.id, revokedAt],
+    );
+    if (result.rowCount !== 1) {
+      throw new ReferralAttributionError("Platform referral is not revocable", "REFERRAL_NOT_FOUND");
+    }
   }
 
   async #createInvitation(client, event, sourceEventId) {

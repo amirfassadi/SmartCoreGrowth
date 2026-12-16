@@ -1,6 +1,6 @@
 # قراردادها و یکپارچه‌سازی
 
-وضعیت: receiver خصوصی Development/Testing و producerهای outbox برای ثبت‌نام Ready در Identity و چرخهٔ دعوت Business پیاده شده‌اند. اجرای end-to-end با سه PostgreSQL واقعی هنوز شاهد این نوبت نیست و انتشار عمومی فعال نشده است.
+وضعیت: receiver خصوصی Development/Testing و producerهای outbox برای ثبت‌نام Ready در Identity و چرخهٔ دعوت Business پیاده شده‌اند. harness سه‌مالکی اکنون هر سه API و PostgreSQL مستقل را در یک اجرای واقعی آزمایش می‌کند؛ اتصال BFF مرورگر و انتشار عمومی فعال نشده‌اند.
 
 ## قراردادهای ورودی Referral
 
@@ -92,11 +92,86 @@ restricted runtime logins with forced RLS.
 
 The two PostgreSQL integration tests passed: independent Growth persistence and
 Business outbox → signed HTTP → Growth PostgreSQL. Coverage includes two different
-Business introducers for one Person, atomic approval delivery, retryable rejection
+business introducers for one Person, atomic approval delivery, retryable rejection
 of acceptance arriving before creation, failure before commit, lost response after
 commit, duplicate acknowledgement, persisted backoff, tenant scope rejection and
 unchanged pre-existing platform attribution/evidence. Platform referral evidence
 is seeded as a fixture through Growth's service; no real Identity referral
 issuance/acceptance or three-owner/browser acceptance is claimed. G10–G14 remain
-open for their remaining requirements. The fresh Identity regression failed in
-PasswordResetChecks; the previous 313-check result remains historical.
+open for their remaining requirements. The Identity timing issue documented
+elsewhere remains historically unexplained and must not be inferred from this
+two-owner test.
+
+## Fresh three-owner referral and invitation verification — 2026-12-03
+
+Reproduce from `repos/SmartCoreBusiness` with PostgreSQL 18 and the workspace-local
+.NET SDK:
+
+```powershell
+$env:SMARTCORE_POSTGRES_BIN = 'D:\Program Files\PostgreSQL\18\bin'
+$env:SMARTCORE_DOTNET = 'E:\miranco.project\SmartCorePlatform\.dotnet\dotnet.exe'
+npm run test:growth
+```
+
+The runner created an isolated PostgreSQL cluster and separate Identity,
+Business and Growth databases; it built the Identity API, ran the official
+migrations, started the owner APIs on loopback and used restricted runtime
+roles. The fresh result was **3/3 tests passed**. The new three-owner flow
+issued/resolved/revoked platform referrals through signed Growth HTTP, then
+registered and verified a person through the actual Identity HTTP API. The
+Identity Ready/outbox worker delivered to the real Growth HTTP receiver and
+PostgreSQL repository; a response was intentionally lost after Growth commit,
+and Identity retried without duplicate attribution. Timestamps and original
+platform referrer were checked, and Growth PostgreSQL persistence survived a
+receiver restart.
+
+The same Person then received and accepted CUSTOMER invitations through the
+Business HTTP API for two independently scoped businesses and two distinct
+introducers. One invitation was accepted concurrently twice; exactly one
+response reported a fresh acceptance and the other an idempotent retry.
+Business relationships remained `PendingApproval`; Growth retained separate
+business histories and the platform referrer remained unchanged. This test
+does not run platform-referral issuance through the browser BFF, exercise every
+expired/revoked/invalid token through Identity registration, restart the source
+worker after each failure mode, test competing platform referrals, or enforce
+the operational trade/transaction permission gate. It is not G10/G11 phase
+acceptance, Chromium evidence, real message delivery, or release approval.
+
+## Fresh Araz BFF/Chromium referral verification — 2026-12-03
+
+The earlier browser limitation above was narrowed by a separate, fresh P01 B2
+run using a dedicated local-data root, PostgreSQL port 55441, loopback HTTPS
+origins and a separate Growth PostgreSQL test database. Reproduce from the
+workspace root:
+
+```powershell
+$env:LOCALAPPDATA = Join-Path $env:TEMP 'copilot-growth-g10-20261203'
+$env:P01_POSTGRES_PORT = '55441'
+$env:P01_POSTGRES_BIN = 'D:\Program Files\PostgreSQL\18\bin'
+$env:SMARTCORE_E2E_PORT_OFFSET = '21000'
+$env:SMARTCORE_DOTNET = 'E:\miranco.project\SmartCorePlatform\.dotnet\dotnet.exe'
+$env:P01_GROWTH_REFERRAL_E2E = 'yes'
+node .\repos\SmartCorePlatform\tools\p01\p01.mjs db-init
+node .\repos\SmartCorePlatform\tools\p01\p01.mjs test-bff-growth-referral
+node .\repos\SmartCorePlatform\tools\p01\p01.mjs db-stop
+```
+
+The fresh run built Identity API, BFF, Identity tests and the browser app, then
+passed B2 HTTP and real Chromium checks. On Araz's HTTPS origin Chromium used
+the authenticated BFF session to issue, resolve and revoke referrals; completed
+a referred registration through OTP, Ready and Identity's outbox worker; and
+verified the attribution in the separate Growth PostgreSQL repository. A
+direct registration had no platform attribution. Malformed and revoked tokens
+did not block registration/Ready and created no attribution. With the Growth
+receiver stopped after Identity committed the registration/outbox, retry
+recovered delivery after receiver restart without duplicate attribution.
+Browser checks also verified that tokens were absent from the URL and browser
+storage and that the page had no JavaScript errors.
+
+This run used only isolated test databases and Identity's protected Development
+OTP inbox; it did not send SMS/email or deliver a Communication message.
+Development service processes/data were preserved, and only the P01-managed
+cluster on port 55441 was stopped after the run. It does not cover expiry or
+competing platform referrals end-to-end, replace the three-owner Business
+invitation harness, exercise a sender restart for every failure window, or
+verify an operational transaction gate. G10/G11 and G12–G14 remain open.
